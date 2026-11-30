@@ -655,7 +655,7 @@ class VTEXConnector
 
             if (empty($vtexProducts)) {
                 $searchedChannel = $this->_skipProductsSalesChannel ? null : ($params['sc'] ?? null);
-                $vtexProducts = $this->getProductsMissingFromSearch($skuId, $productId, $searchedChannel);
+                $vtexProducts = $this->getProductsMissingFromSearch($skuId, $searchedChannel);
             }
 
             foreach ($vtexProducts as $vtexBaseProduct) {
@@ -673,15 +673,14 @@ class VTEXConnector
      * mapper. Only an empty, successful search gets here.
      *
      * - Child products accounts: the SKU is the WoowUp product, its RefId comes from the private API.
-     * - Accounts in DOWNLOAD_INACTIVE_PRODUCTS (parent products): the whole product goes to stock 0.
-     * - Other parent products accounts: left unchanged, the product's other SKUs may still be for sale.
+     * - Parent products accounts (DOWNLOAD_INACTIVE_PRODUCTS included): left unchanged, the
+     *   product's other SKUs may still be for sale.
      *
      * @param  int|string  $skuId         VTEX SKU id from the webhook
-     * @param  int|string  $productId     VTEX product id from the webhook
      * @param  string|null $searchedChannel sales channel the search used, only for the log
      * @return array products for the map stage, empty when nothing is uploaded
      */
-    protected function getProductsMissingFromSearch($skuId, $productId, $searchedChannel)
+    protected function getProductsMissingFromSearch($skuId, $searchedChannel)
     {
         $notInSearch = "SKU $skuId is not in the public search" . ($searchedChannel ? " (sc=$searchedChannel)" : "");
 
@@ -698,20 +697,6 @@ class VTEXConnector
             $this->_logger->info("$notInSearch (RefId $refId, IsActive=$isActive); uploading it with stock 0");
 
             return [(object) ['isInactive' => true, 'RefId' => $refId]];
-        }
-
-        if (VTEXConfig::downloadInactiveProducts($this->_appId)) {
-            $vtexProduct = $this->getProductByProductId($productId);
-
-            if (empty($vtexProduct) || empty($vtexProduct->RefId)) {
-                $this->_logger->info("$notInSearch and product $productId has no RefId in the catalog; left unchanged");
-                return [];
-            }
-
-            $this->_logger->info("$notInSearch; uploading product $productId (RefId {$vtexProduct->RefId}) with stock 0");
-            $vtexProduct->isInactive = true;
-
-            return [$vtexProduct];
         }
 
         $this->_logger->info("$notInSearch; left unchanged (account maps parent products, its other SKUs may still be for sale)");
