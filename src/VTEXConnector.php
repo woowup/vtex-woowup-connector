@@ -655,7 +655,7 @@ class VTEXConnector
 
             if (empty($vtexProducts)) {
                 $searchedChannel = $this->_skipProductsSalesChannel ? null : ($params['sc'] ?? null);
-                $vtexProducts = $this->getProductsMissingFromSearch($skuId, $productId, $searchedChannel);
+                $vtexProducts = $this->getProductsMissingFromSearch($skuId, $searchedChannel);
             }
 
             foreach ($vtexProducts as $vtexBaseProduct) {
@@ -673,15 +673,15 @@ class VTEXConnector
      * mapper. Only an empty, successful search gets here.
      *
      * - Child products accounts: the SKU is the WoowUp product, its RefId comes from the private API.
-     * - Accounts in DOWNLOAD_INACTIVE_PRODUCTS (parent products): the whole product goes to stock 0.
+     * - Accounts in DOWNLOAD_INACTIVE_PRODUCTS (parent products): the whole product goes to stock 0,
+     *   looked up with ProductGet by the SKU id, as before.
      * - Other parent products accounts: left unchanged, the product's other SKUs may still be for sale.
      *
      * @param  int|string  $skuId         VTEX SKU id from the webhook
-     * @param  int|string  $productId     VTEX product id from the webhook
      * @param  string|null $searchedChannel sales channel the search used, only for the log
      * @return array products for the map stage, empty when nothing is uploaded
      */
-    protected function getProductsMissingFromSearch($skuId, $productId, $searchedChannel)
+    protected function getProductsMissingFromSearch($skuId, $searchedChannel)
     {
         $notInSearch = "SKU $skuId is not in the public search" . ($searchedChannel ? " (sc=$searchedChannel)" : "");
 
@@ -701,14 +701,17 @@ class VTEXConnector
         }
 
         if (VTEXConfig::downloadInactiveProducts($this->_appId)) {
-            $vtexProduct = $this->getProductByProductId($productId);
+            // Kept as it runs in production: ProductGet gets the SKU id, not $productId. It works on
+            // 1608, where both ids match; for the other accounts in the list, switching to $productId
+            // would start zeroing products, pending confirmation from their owners.
+            $vtexProduct = $this->getProductByProductId($skuId);
 
             if (empty($vtexProduct) || empty($vtexProduct->RefId)) {
-                $this->_logger->info("$notInSearch and product $productId has no RefId in the catalog; left unchanged");
+                $this->_logger->info("$notInSearch and ProductGet/$skuId has no RefId in the catalog; left unchanged");
                 return [];
             }
 
-            $this->_logger->info("$notInSearch; uploading product $productId (RefId {$vtexProduct->RefId}) with stock 0");
+            $this->_logger->info("$notInSearch; uploading product {$vtexProduct->RefId} (ProductGet/$skuId) with stock 0");
             $vtexProduct->isInactive = true;
 
             return [$vtexProduct];
