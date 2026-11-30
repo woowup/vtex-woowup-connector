@@ -647,12 +647,15 @@ class VTEXConnector
 
             $vtexProducts = json_decode($response->getBody());
 
-            if (empty($vtexProducts) && VTEXConfig::downloadInactiveProducts($this->_appId)) {
-                $vtexProducts = array($this->getProductByProductId($skuId));
-                if (!empty($vtexProducts[0])) {
-                    $this->_logger->info("Product with SkuId: " . strval($skuId) . " is inactive");
-                    $vtexProducts[0]->isInactive = true;
-                }
+            if (!is_array($vtexProducts)) {
+                // Not a search result: never read it as "the SKU is gone".
+                $this->_logger->info("Product with SkuId: " . strval($skuId) . ": unexpected public search response, left unchanged");
+                return;
+            }
+
+            if (empty($vtexProducts)) {
+                $searchedChannel = $this->_skipProductsSalesChannel ? null : ($params['sc'] ?? null);
+                $vtexProducts = $this->getProductsMissingFromSearch($skuId, $productId, $searchedChannel);
             }
 
             foreach ($vtexProducts as $vtexBaseProduct) {
@@ -661,6 +664,73 @@ class VTEXConnector
         } catch (\Exception $e) {
             $this->_logger->info("Product with SkuId: " . strval($skuId) . " not found");
         }
+    }
+
+    /**
+     * What to upload for a SKU the webhook notified but the public search no longer returns. The
+     * public search leaves out inactive SKUs, SKUs without stock and SKUs outside the sales channel,
+     * so in WoowUp it is no longer for sale and goes up with stock 0, marked with isInactive for the
+     * mapper. Only an empty, successful search gets here.
+     *
+     * - Child products accounts: the SKU is the WoowUp product, its RefId comes from the private API.
+     * - Accounts in DOWNLOAD_INACTIVE_PRODUCTS (parent products): the whole product goes to stock 0,
+     *   but only when the product itself is gone from the search too (no other SKU still for sale).
+     * - Other parent products accounts: left unchanged, the product's other SKUs may still be for sale.
+     *
+     * @param  int|string  $skuId         VTEX SKU id from the webhook
+     * @param  int|string  $productId     VTEX product id from the webhook
+     * @param  string|null $searchedChannel sales channel the SKU search used
+     * @return array products for the map stage, empty when nothing is uploaded
+     */
+    protected function getProductsMissingFromSearch($skuId, $productId, $searchedChannel)
+    {
+        $notInSearch = "SKU $skuId is not in the public search" . ($searchedChannel ? " (sc=$searchedChannel)" : "");
+
+        if (VTEXConfig::mapsChildProducts($this->_appId)) {
+            $vtexSku = $this->getHistoricalSingleProduct($skuId);
+            $refId = $vtexSku->AlternateIds->RefId ?? null;
+
+            if (empty($refId)) {
+                $this->_logger->info("$notInSearch and has no RefId in the catalog; left unchanged");
+                return [];
+            }
+
+            $isActive = isset($vtexSku->IsActive) ? ($vtexSku->IsActive ? 'true' : 'false') : 'unknown';
+            $this->_logger->info("$notInSearch (RefId $refId, IsActive=$isActive); uploading it with stock 0");
+
+            return [(object) ['isInactive' => true, 'RefId' => $refId]];
+        }
+
+        if (VTEXConfig::downloadInactiveProducts($this->_appId)) {
+            // The whole product goes to stock 0, so first check that none of its SKUs is still for sale.
+            $params = ['fq' => "productId:$productId"];
+            if ($searchedChannel) {
+                $params['sc'] = $searchedChannel;
+            }
+            $productResponse = $this->productsSearch($params);
+            $productInSearch = $productResponse->getStatusCode() === 200 ? json_decode($productResponse->getBody()) : null;
+
+            if (!is_array($productInSearch) || !empty($productInSearch)) {
+                $reason = is_array($productInSearch) ? "product $productId is still for sale through other SKUs" : "unexpected search response for product $productId";
+                $this->_logger->info("$notInSearch; left unchanged ($reason)");
+                return [];
+            }
+
+            $vtexProduct = $this->getProductByProductId($productId);
+
+            if (empty($vtexProduct) || empty($vtexProduct->RefId)) {
+                $this->_logger->info("$notInSearch and product $productId has no RefId in the catalog; left unchanged");
+                return [];
+            }
+
+            $this->_logger->info("$notInSearch and neither is product $productId; uploading it (RefId {$vtexProduct->RefId}) with stock 0");
+            $vtexProduct->isInactive = true;
+
+            return [$vtexProduct];
+        }
+
+        $this->_logger->info("$notInSearch; left unchanged (account maps parent products, its other SKUs may still be for sale)");
+        return [];
     }
 
     protected function getSkuIdList()

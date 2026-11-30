@@ -31,6 +31,19 @@ abstract class VTEXWoowUpProductMapper implements StageInterface
 
     public function __invoke($payload)
     {
+        // A product VTEX's public search no longer returns (inactive, out of stock or outside the
+        // sales channel): there is nothing to map but the SKU, which goes up with stock 0. Handled
+        // here and not in buildProducts() so the custom mappers that override it get it too.
+        if (isset($payload->isInactive) && $payload->isInactive) {
+            if (!empty($payload->RefId)) {
+                yield [
+                    'sku'   => $payload->RefId,
+                    'stock' => 0,
+                ];
+            }
+            return;
+        }
+
         foreach ($this->buildProducts($payload) as $product) {
             yield $product;
         }
