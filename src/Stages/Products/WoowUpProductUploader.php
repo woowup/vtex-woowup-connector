@@ -42,6 +42,12 @@ class WoowUpProductUploader implements StageInterface
                     $response = $e->getResponse();
                     $responseStatusCode = $response->getStatusCode();
                     if ($responseStatusCode == 404) {
+                        if (!isset($product['name'])) {
+                            // Only sku + stock 0 (a SKU gone from VTEX's search): there is no product to
+                            // zero, and creating one from it would leave a product with no data.
+                            $this->logger->info("[Product] $sku not found in WoowUp, nothing to set to stock 0");
+                            continue;
+                        }
                         try {
                             $this->woowupClient->products->create($product);
                             $this->logger->info("[Product] $sku Created Successfully");
