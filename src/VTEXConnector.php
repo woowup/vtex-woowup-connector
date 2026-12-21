@@ -551,25 +551,26 @@ class VTEXConnector
      */
     public function getProducts()
     {
-        $offset = self::PRODUCTS_SEARCH_OFFSET;
-        $limit  = self::PRODUCTS_SEARCH_LIMIT;
+        $limit = self::PRODUCTS_SEARCH_LIMIT;
 
         $categoryTree = $this->getCategoryTree();
 
         $this->populateCategories();
 
-        $totalProductsRetrieved = 0;
-
         $salesChannel = $this->resolveProductsSalesChannel('products search');
 
-        $this->_logger->info("Getting category leaves");
-        $categoryLeaves = $this->getCategoryLeaves(['children' => $categoryTree, 'id' => '']);
+        $this->_logger->info("Getting category nodes");
+        $categoryNodes = $this->getCategoryNodes(['children' => $categoryTree, 'id' => '']);
 
-        foreach ($categoryLeaves as $leaf) {
+        // A category search also lists the products of its subcategories and similar categories, and its
+        // pages can skip or repeat rows: every category is still searched so a skipped row turns up in another.
+        $seenProductIds = [];
+        foreach ($categoryNodes as $category) {
+            $offset = self::PRODUCTS_SEARCH_OFFSET;
             do {
-                $this->_logger->info("Getting products from $offset to " . ($offset + $limit - 1) . "... with category " . $leaf['name'] . " and path " . $leaf['path']);
+                $this->_logger->info("Getting products from $offset to " . ($offset + $limit - 1) . "... with category " . $category['name'] . " and path " . $category['path']);
 
-                $params = ['_from' => $offset, '_to' => $offset + $limit - 1, 'fq' => 'C:' . $leaf['path']];
+                $params = ['_from' => $offset, '_to' => $offset + $limit - 1, 'fq' => 'C:' . $category['path']];
                 if ($salesChannel) {
                     $params['sc'] = $salesChannel;
                 }
@@ -579,39 +580,21 @@ class VTEXConnector
                     throw new \Exception($response->getReasonPhrase(), $response->getStatusCode());
                 }
 
-                $this->_logger->info("Success!");
+                $total = (int) explode('/', $response->getHeader('resources')[0])[1];
 
-                $total = explode('/', $response->getHeader('resources')[0])[1];
-                $vtexProducts = json_decode($response->getBody());
-
-                foreach ($vtexProducts as $vtexBaseProduct) {
+                foreach (json_decode($response->getBody()) as $vtexBaseProduct) {
+                    if (isset($seenProductIds[$vtexBaseProduct->productId])) {
+                        continue;
+                    }
+                    $seenProductIds[$vtexBaseProduct->productId] = true;
                     yield $vtexBaseProduct;
                 }
 
                 $offset += $limit;
-            } while ((($limit + $offset) < $total) && ($offset < self::PRODUCTS_MAX_VALUE_FROM_PARAMETER));
-            $this->_logger->info("Getting products from $offset to " . ($offset + $limit - 1) . "... with category " . $leaf['name'] . " and path " . $leaf['path']);
-
-            $params = ['_from' => $offset, '_to' => $offset + $limit-1, 'fq' => 'C:' . $leaf['path']];
-            if ($salesChannel) {
-                $params['sc'] = $salesChannel;
-            }
-            $response = $this->productsSearch($params);
-
-            if (($response->getStatusCode() !== 200) && ($response->getStatusCode() !== 206)) {
-                throw new \Exception($response->getReasonPhrase(), $response->getStatusCode());
-            }
-
-            $vtexProducts = json_decode($response->getBody());
-
-            foreach ($vtexProducts as $vtexBaseProduct) {
-                yield $vtexBaseProduct;
-            }
-
-            $offset = self::PRODUCTS_SEARCH_OFFSET;
+            } while ($offset < $total && $offset <= self::PRODUCTS_MAX_VALUE_FROM_PARAMETER);
         }
 
-        $this->_logger->info("Done! Total products retrieved " . $totalProductsRetrieved);
+        $this->_logger->info("Done! Total products retrieved " . count($seenProductIds));
     }
 
     /**
@@ -1231,25 +1214,25 @@ class VTEXConnector
         return true;
     }
 
-    protected function getCategoryLeaves($categoryTree, $parentPath = "")
+    protected function getCategoryNodes($categoryTree, $parentPath = "")
     {
-        $leaves = [];
+        $nodes = [];
         $parentPath .= $categoryTree['id'] . '/';
 
         if (isset($categoryTree['name'])) {
-            $leaves[$categoryTree['id']] = ['id' => $categoryTree['id'], 'name' => $categoryTree['name'], 'path' => $parentPath];
+            $nodes[$categoryTree['id']] = ['id' => $categoryTree['id'], 'name' => $categoryTree['name'], 'path' => $parentPath];
         }
 
         if (isset($categoryTree['children']) && !empty($categoryTree['children'])) {
             // No es hoja
             foreach ($categoryTree['children'] as $childCategory) {
-                $leaves += $this->getCategoryLeaves($childCategory, $parentPath);
+                $nodes += $this->getCategoryNodes($childCategory, $parentPath);
             }
         } else {
-            $leaves[$categoryTree['id']] = ['id' => $categoryTree['id'], 'name' => $categoryTree['name'], 'path' => $parentPath];
+            $nodes[$categoryTree['id']] = ['id' => $categoryTree['id'], 'name' => $categoryTree['name'], 'path' => $parentPath];
         }
 
-        return $leaves;
+        return $nodes;
     }
 
     /**
